@@ -1,0 +1,68 @@
+name: Cost Estimate
+
+on:
+  pull_request:
+    paths:
+      - "terraform/**"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  infracost:
+    name: Infracost (${{ matrix.environment }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        environment: [aws-dev, aws-prod]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Infracost
+        uses: infracost/actions/setup@v3
+        with:
+          api-key: ${{ secrets.INFRACOST_API_KEY }}
+
+      - name: Checkout base branch for comparison
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+
+      - name: Generate base cost estimate
+        run: |
+          infracost breakdown \
+            --path base/terraform/environments/${{ matrix.environment }} \
+            --format json \
+            --out-file /tmp/infracost-base.json \
+            --terraform-var-file terraform.tfvars
+        working-directory: base/terraform/environments/${{ matrix.environment }}
+        continue-on-error: true
+
+      - name: Generate PR cost estimate
+        run: |
+          infracost breakdown \
+            --path terraform/environments/${{ matrix.environment }} \
+            --format json \
+            --out-file /tmp/infracost-pr.json \
+            --terraform-var-file terraform.tfvars
+
+      - name: Check cost threshold policy
+        run: |
+          # Run OPA cost threshold check against Infracost output
+          if command -v conftest &> /dev/null; then
+            conftest test /tmp/infracost-pr.json \
+              --policy policies/shared/ \
+              --input infracost \
+              --no-color || true  # Warn only, don't block
+          fi
+
+      - name: Post cost diff as PR comment
+        uses: infracost/actions/comment@v3
+        with:
+          path: /tmp/infracost-pr.json
+          compare-to: /tmp/infracost-base.json
+          behavior: update
+          tag: infracost-${{ matrix.environment }}

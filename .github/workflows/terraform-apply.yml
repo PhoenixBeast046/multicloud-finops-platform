@@ -1,0 +1,84 @@
+name: Terraform Apply
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "terraform/**"
+
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Environment to apply"
+        required: true
+        type: choice
+        options: [aws-dev, aws-prod, gcp-dev, gcp-prod]
+      confirm_prod:
+        description: "Type CONFIRM to apply to production"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  apply-dev:
+    name: Apply (aws-dev)
+    runs-on: ubuntu-latest
+    environment: aws-dev
+    if: github.event_name == 'push' || (github.event.inputs.environment == 'aws-dev')
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.6"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_APPLY_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Terraform Init
+        working-directory: terraform/environments/aws-dev
+        run: terraform init
+
+      - name: Terraform Apply
+        working-directory: terraform/environments/aws-dev
+        run: terraform apply -auto-approve
+
+  apply-prod:
+    name: Apply (aws-prod) — Manual Approval Required
+    runs-on: ubuntu-latest
+    environment: aws-prod  # GitHub environment requires manual approval
+    if: github.event.inputs.environment == 'aws-prod' && github.event.inputs.confirm_prod == 'CONFIRM'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.6"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_APPLY_PROD_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Terraform Init
+        working-directory: terraform/environments/aws-prod
+        run: terraform init
+
+      - name: Terraform Plan (final check before apply)
+        working-directory: terraform/environments/aws-prod
+        run: terraform plan -out=tfplan
+
+      - name: Terraform Apply
+        working-directory: terraform/environments/aws-prod
+        run: terraform apply tfplan
