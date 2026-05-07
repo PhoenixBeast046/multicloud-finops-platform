@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>FinOps Dashboard — multicloud-finops-platform</title>
+  <meta name="description" content="Real-time cloud cost intelligence dashboard: anomaly detection, rightsizing recommendations, Spot vs On-Demand ratio, and tag compliance.">
+  <link rel="stylesheet" href="css/style.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+</head>
+<body>
+
+<header>
+  <h1>FinOps Dashboard <span class="badge badge-live">LIVE</span></h1>
+  <div class="header-meta">
+    Last updated: <span id="last-updated">loading...</span>
+    &nbsp;|&nbsp;
+    <a href="https://github.com/PhoenixBeast046/multicloud-finops-platform" style="color:var(--accent-blue);text-decoration:none">GitHub</a>
+  </div>
+</header>
+
+<main>
+
+  <!-- ── Metric Cards ── -->
+  <section class="metrics-grid">
+    <div class="metric-card">
+      <div class="label">AWS This Week</div>
+      <div class="value" id="weekly-total">—</div>
+      <div class="delta" id="weekly-delta"></div>
+    </div>
+
+    <div class="metric-card">
+      <div class="label">GCP This Week</div>
+      <div class="value" id="gcp-weekly-total">—</div>
+      <div class="sub">Combined: <span id="total-combined">—</span></div>
+    </div>
+
+    <div class="metric-card">
+      <div class="label">Anomalies Detected</div>
+      <div class="value" id="anomaly-count">—</div>
+      <div class="sub">Past 30 days</div>
+    </div>
+
+    <div class="metric-card">
+      <div class="label">Rightsizing Savings</div>
+      <div class="value" id="rightsizing-savings">—</div>
+      <div class="sub">Available monthly</div>
+    </div>
+
+    <div class="metric-card">
+      <div class="label">Spot Usage</div>
+      <div class="value" id="spot-ratio">—</div>
+      <div class="sub">EC2 Spot vs On-Demand</div>
+    </div>
+
+    <div class="metric-card">
+      <div class="label">Tag Compliance</div>
+      <div class="value" id="tag-compliance">—</div>
+      <div class="progress-bar">
+        <div class="progress-fill" id="compliance-fill" style="width:0%"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Charts ── -->
+  <section class="charts-grid">
+    <div class="chart-container">
+      <h3>AWS vs GCP Weekly Spend</h3>
+      <div class="chart-wrapper">
+        <canvas id="cloud-comparison"></canvas>
+      </div>
+    </div>
+
+    <div class="chart-container">
+      <h3>Spend by Team (This Month)</h3>
+      <div class="chart-wrapper">
+        <canvas id="team-breakdown"></canvas>
+      </div>
+    </div>
+
+    <div class="chart-container">
+      <h3>Spot vs On-Demand Ratio</h3>
+      <div class="chart-wrapper">
+        <canvas id="spot-ratio-chart"></canvas>
+      </div>
+    </div>
+
+    <div class="chart-container">
+      <h3>Top Services This Week</h3>
+      <div class="chart-wrapper">
+        <canvas id="weekly-trend"></canvas>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Cost Anomalies Table ── -->
+  <section class="table-section">
+    <h3>🔴 Cost Anomalies</h3>
+    <table class="data-table" id="anomalies-table">
+      <thead>
+        <tr>
+          <th>Service</th>
+          <th>Baseline Avg/day</th>
+          <th>Recent Avg/day</th>
+          <th>Spike %</th>
+          <th>2σ Threshold</th>
+        </tr>
+      </thead>
+      <tbody id="anomalies-body">
+        <tr><td colspan="5" class="loading">Loading anomaly data...</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ── Rightsizing Table ── -->
+  <section class="table-section">
+    <h3>📉 Rightsizing Recommendations</h3>
+    <table class="data-table" id="rightsizing-table">
+      <thead>
+        <tr>
+          <th>Service</th>
+          <th>Current Type</th>
+          <th>Recommended</th>
+          <th>Avg CPU (14d)</th>
+          <th>Monthly Savings</th>
+        </tr>
+      </thead>
+      <tbody id="rightsizing-body">
+        <tr><td colspan="5" class="loading">Loading rightsizing data...</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+</main>
+
+<footer>
+  <p>
+    <a href="https://github.com/PhoenixBeast046/multicloud-finops-platform">multicloud-finops-platform</a>
+    — Terraform · AWS · GCP · Python · OPA · Chart.js
+    &nbsp;|&nbsp;
+    Data refreshes daily via EventBridge Lambda schedule
+  </p>
+</footer>
+
+<script src="js/data-loader.js"></script>
+<script src="js/charts.js"></script>
+
+<script>
+  // Wire spot ratio chart canvas ID (different from metric card ID)
+  document.addEventListener("dataReady", () => {
+    const ctx = document.getElementById("spot-ratio-chart");
+    if (!ctx) return;
+    const spotData = window.dashboardData.summary?.spot_ratio;
+    if (!spotData) return;
+    new Chart(ctx, {
+      type: "doughnut",
+      data: {
+        labels: ["Spot", "On-Demand"],
+        datasets: [{
+          data: [spotData.spot_pct || 0, spotData.on_demand_pct || 100],
+          backgroundColor: ["rgba(63,185,80,0.75)", "rgba(248,81,73,0.75)"],
+          borderColor:     ["#3fb950", "#f85149"],
+          borderWidth: 1
+        }]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false, cutout: "65%",
+        plugins: {
+          legend: { position: "right", labels: { color: "#8b949e", font: { size: 12 }, boxWidth: 12, padding: 10 } },
+          tooltip: {
+            backgroundColor: "#1c2128", borderColor: "#30363d", borderWidth: 1,
+            callbacks: { label: ctx => ` ${ctx.parsed.toFixed(1)}%` }
+          }
+        }
+      }
+    });
+
+    // Update total combined metric
+    const s = window.dashboardData.summary;
+    if (s) {
+      const el = document.getElementById("total-combined");
+      if (el) el.textContent = `$${(s.aws_weekly_total + s.gcp_weekly_total).toFixed(0)}/wk`;
+    }
+  });
+</script>
+
+</body>
+</html>
