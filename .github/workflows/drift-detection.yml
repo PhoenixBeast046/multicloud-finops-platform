@@ -1,0 +1,110 @@
+name: Drift Detection
+
+on:
+  schedule:
+    - cron: "0 8 * * *"   # Every day at 08:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  issues: write
+
+jobs:
+  detect-drift:
+    name: Detect Drift (${{ matrix.environment }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: [aws-dev, aws-prod]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.6"
+
+      - name: Configure AWS credentials
+        if: startsWith(matrix.environment, 'aws')
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DRIFT_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Configure GCP credentials
+        if: startsWith(matrix.environment, 'gcp')
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DRIFT_SERVICE_ACCOUNT }}
+
+      - name: Terraform Init
+        working-directory: terraform/environments/${{ matrix.environment }}
+        run: terraform init
+
+      - name: Terraform Plan (drift check)
+        id: plan
+        working-directory: terraform/environments/${{ matrix.environment }}
+        run: |
+          set +e
+          terraform plan \
+            -detailed-exitcode \
+            -refresh=true \
+            -out=plan.tfplan \
+            2>&1 | tee plan.log
+          echo "exit_code=$?" >> $GITHUB_OUTPUT
+          set -e
+
+      - name: Extract plan summary
+        id: summary
+        if: steps.plan.outputs.exit_code == '2'
+        run: |
+          SUMMARY=$(grep -A 3 "Plan:" terraform/environments/${{ matrix.environment }}/plan.log | head -10 || echo "See full log for details")
+          echo "summary<<EOF" >> $GITHUB_OUTPUT
+          echo "$SUMMARY" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      - name: Create GitHub issue for drift
+        if: steps.plan.outputs.exit_code == '2'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const title = `[Drift Detected] ${new Date().toISOString().split('T')[0]} — ${{ matrix.environment }}`;
+            const body = `## Terraform Drift Detected
+
+            **Environment:** \`${{ matrix.environment }}\`
+            **Detected at:** ${new Date().toISOString()}
+            **Workflow run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+            ### Plan Summary
+            \`\`\`
+            ${{ steps.summary.outputs.summary }}
+            \`\`\`
+
+            ### Action Required
+            1. Review the full plan output in the [Actions log](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+            2. If drift is expected (manual hotfix applied), run \`terraform apply\` to reconcile
+            3. If drift is unexpected, investigate who/what changed the infrastructure outside of Terraform
+
+            **Do not close this issue until the drift is resolved.**`;
+
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: title,
+              body: body,
+              labels: ['drift', 'infrastructure', '${{ matrix.environment }}']
+            });
+
+      - name: Fail if drift detected
+        if: steps.plan.outputs.exit_code == '2'
+        run: |
+          echo "DRIFT DETECTED in ${{ matrix.environment }}. A GitHub issue has been created."
+          exit 1
+
+      - name: No drift detected
+        if: steps.plan.outputs.exit_code == '0'
+        run: echo "No drift detected in ${{ matrix.environment }}. Infrastructure matches Terraform state."
