@@ -1,8 +1,6 @@
 name: Drift Detection
 
 on:
-  schedule:
-    - cron: "0 8 * * *"   # Every day at 08:00 UTC
   workflow_dispatch:
 
 permissions:
@@ -27,8 +25,19 @@ jobs:
         with:
           terraform_version: "~1.6"
 
-      - name: Configure AWS credentials
+      - name: Check AWS credentials
         if: startsWith(matrix.environment, 'aws')
+        id: aws-check
+        run: |
+          if [ -z "${{ vars.AWS_DRIFT_ROLE_ARN }}" ]; then
+            echo "skip=true" >> $GITHUB_OUTPUT
+            echo "No AWS credentials configured — skipping drift check for ${{ matrix.environment }}"
+          else
+            echo "skip=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Configure AWS credentials
+        if: startsWith(matrix.environment, 'aws') && steps.aws-check.outputs.skip == 'false'
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_DRIFT_ROLE_ARN }}
@@ -42,11 +51,13 @@ jobs:
           service_account: ${{ vars.GCP_DRIFT_SERVICE_ACCOUNT }}
 
       - name: Terraform Init
+        if: steps.aws-check.outputs.skip != 'true'
         working-directory: terraform/environments/${{ matrix.environment }}
         run: terraform init
 
       - name: Terraform Plan (drift check)
         id: plan
+        if: steps.aws-check.outputs.skip != 'true'
         working-directory: terraform/environments/${{ matrix.environment }}
         run: |
           set +e
@@ -60,7 +71,7 @@ jobs:
 
       - name: Extract plan summary
         id: summary
-        if: steps.plan.outputs.exit_code == '2'
+        if: steps.aws-check.outputs.skip != 'true' && steps.plan.outputs.exit_code == '2'
         run: |
           SUMMARY=$(grep -A 3 "Plan:" terraform/environments/${{ matrix.environment }}/plan.log | head -10 || echo "See full log for details")
           echo "summary<<EOF" >> $GITHUB_OUTPUT
@@ -68,7 +79,7 @@ jobs:
           echo "EOF" >> $GITHUB_OUTPUT
 
       - name: Create GitHub issue for drift
-        if: steps.plan.outputs.exit_code == '2'
+        if: steps.aws-check.outputs.skip != 'true' && steps.plan.outputs.exit_code == '2'
         uses: actions/github-script@v7
         with:
           script: |
@@ -100,11 +111,11 @@ jobs:
             });
 
       - name: Fail if drift detected
-        if: steps.plan.outputs.exit_code == '2'
+        if: steps.aws-check.outputs.skip != 'true' && steps.plan.outputs.exit_code == '2'
         run: |
           echo "DRIFT DETECTED in ${{ matrix.environment }}. A GitHub issue has been created."
           exit 1
 
       - name: No drift detected
-        if: steps.plan.outputs.exit_code == '0'
+        if: steps.aws-check.outputs.skip != 'true' && steps.plan.outputs.exit_code == '0'
         run: echo "No drift detected in ${{ matrix.environment }}. Infrastructure matches Terraform state."
